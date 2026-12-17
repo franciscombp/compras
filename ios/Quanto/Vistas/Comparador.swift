@@ -113,37 +113,37 @@ final class Comparador {
         filas = [a, b, c]
     }
 
-    /// Apple Intelligence relee el texto; con código de barras, Open Food Facts completa.
+    /// Con código de barras, primero el catálogo (local u Open Food Facts):
+    /// nombre y contenido salen del producto y de la etiqueta solo hace falta
+    /// el precio. Lo que falte lo relee Apple Intelligence. Nunca se toca el
+    /// precio ni una fila que la persona editó.
     func afinar(_ id: UUID, texto: String, codigo: String?, datos: Datos, alCambiar: () -> Void = {}) async {
-        if AppleIA.disponible(), let ia = try? await AppleIA.etiqueta(texto: texto),
-           let i = filas.firstIndex(where: { $0.id == id }), !filas[i].editada {
-            var f = filas[i]
-            if !ia.nombre.isEmpty { f.nombre = ia.nombre }
-            if let c = ia.contenido, let u = ia.unidad, f.contenido == nil || ia.confianza == "alta" {
-                let (entrada, valor) = UnidadEntrada.desde(contenido: c, unidad: u)
-                f.unidad = entrada
-                f.contenidoTexto = Formato.texto(valor)
-            }
-            if ia.unidades > 1 && f.unidades == 1 { f.unidades = ia.unidades }
-            filas[i] = f
-            alCambiar()
-        }
-        guard let codigo = codigo,
-              let i = filas.firstIndex(where: { $0.id == id }),
-              filas[i].contenido == nil || filas[i].nombre.isEmpty,
-              let p = await Catalogo.porCodigo(codigo),
-              let j = filas.firstIndex(where: { $0.id == id }), !filas[j].editada else { return }
-        var f = filas[j]
-        if f.nombre.isEmpty, let n = p.nombre { f.nombre = [n, p.marca].compactMap { $0 }.joined(separator: " · ") }
-        if f.contenido == nil {
+        if let codigo = codigo, let p = await Catalogo.porCodigo(codigo),
+           let j = filas.firstIndex(where: { $0.id == id }), !filas[j].editada {
+            var f = filas[j]
+            if let n = p.nombre, !n.isEmpty { f.nombre = [n, p.marca].compactMap { $0 }.joined(separator: " · ") }
             let medida = p.contenido != nil ? LecturaEtiqueta(contenido: p.contenido, unidad: p.unidad) : p.cantidadTexto.flatMap { datos.medidaDeNombre($0) }
             if let m = medida, let c = m.contenido {
                 let (entrada, valor) = UnidadEntrada.desde(contenido: c, unidad: m.unidad)
                 f.unidad = entrada
                 f.contenidoTexto = Formato.texto(valor)
             }
+            filas[j] = f
+            alCambiar()
+            if !f.nombre.isEmpty && f.contenido != nil { return }
         }
-        filas[j] = f
+        guard AppleIA.disponible(), let ia = try? await AppleIA.etiqueta(texto: texto),
+              let i = filas.firstIndex(where: { $0.id == id }), !filas[i].editada else { return }
+        var f = filas[i]
+        let delCatalogo = codigo != nil && !f.nombre.isEmpty
+        if !ia.nombre.isEmpty && !delCatalogo { f.nombre = ia.nombre }
+        if let c = ia.contenido, let u = ia.unidad, f.contenido == nil || (ia.confianza == "alta" && !delCatalogo) {
+            let (entrada, valor) = UnidadEntrada.desde(contenido: c, unidad: u)
+            f.unidad = entrada
+            f.contenidoTexto = Formato.texto(valor)
+        }
+        if ia.unidades > 1 && f.unidades == 1 { f.unidades = ia.unidades }
+        filas[i] = f
         alCambiar()
     }
 

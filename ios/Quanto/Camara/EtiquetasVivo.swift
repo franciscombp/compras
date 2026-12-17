@@ -1,5 +1,4 @@
 import Foundation
-import CoreGraphics
 
 /// Lógica pura del barrido en vivo, portada de web/assets/vivo.js: agrupa las
 /// líneas que Vision ve en un fotograma en etiquetas de precio y las sigue
@@ -77,6 +76,8 @@ struct Region {
     /// Esquinas del rectángulo de la etiqueta (Vision, origen abajo-izquierda;
     /// tl, tr, br, bl) cuando la región viene de un marco detectado.
     var marco: [CGPoint]? = nil
+    /// Código de barras visto junto a la etiqueta (EAN/UPC), si lo hay.
+    var codigo: String? = nil
     var palabras: [PalabraOCR] { lineas.flatMap { $0.palabras } }
 }
 
@@ -144,7 +145,7 @@ enum EtiquetasVivo {
 
     /// El precio de la etiqueta es el de la línea más alta que contenga uno
     /// (en góndola el precio es el texto grande). Sin precio no hay etiqueta.
-    private static func construir(_ lineas: [LineaOCR]) -> Region? {
+    static func construir(_ lineas: [LineaOCR]) -> Region? {
         let orden = lineas.sorted { ($0.caja.y0, $0.caja.x0) < ($1.caja.y0, $1.caja.x0) }
         let conPrecio = orden.filter { !precios(en: $0.text).isEmpty }
         guard let lineaPrecio = conPrecio.max(by: { $0.caja.alto < $1.caja.alto }),
@@ -161,10 +162,10 @@ enum EtiquetasVivo {
         var regiones: [Region] = []
         for e in marcos {
             let dentro = lineas.filter { l in
-                MarcoEtiqueta.contiene(e, CGPoint(x: l.visionRect.midX, y: l.visionRect.midY))
+                Cuadrilatero.contiene(e, CGPoint(x: l.visionRect.midX, y: l.visionRect.midY))
             }
             guard !dentro.isEmpty, let base = construir(dentro) else { continue }
-            let vr = MarcoEtiqueta.caja(e)
+            let vr = Cuadrilatero.caja(e)
             regiones.append(Region(caja: Caja(vision: vr), visionRect: vr, lineas: base.lineas,
                                    texto: base.texto, precio: base.precio, marco: e))
         }
@@ -173,10 +174,40 @@ enum EtiquetasVivo {
         let internas = regiones.filter { r in
             !regiones.contains { otra in
                 guard let a = r.marco, let b = otra.marco else { return false }
-                return MarcoEtiqueta.dentro(b, de: a)
+                return Cuadrilatero.dentro(b, de: a)
             }
         }
         return internas.sorted { $0.caja.x0 < $1.caja.x0 }
+    }
+
+    /// El marco ayuda, no filtra: las etiquetas con borde detectado salen de
+    /// su rectángulo y el texto que no cae en ninguno se agrupa por cercanía
+    /// (borde tapado por un reflejo, etiqueta curva o pegada al riel).
+    static func combinar(_ lineas: [LineaOCR], marcos: [[CGPoint]]) -> [Region] {
+        let conMarco = porMarcos(lineas, marcos: marcos)
+        let usados = conMarco.compactMap(\.marco)
+        let sueltas = lineas.filter { l in
+            let c = CGPoint(x: l.visionRect.midX, y: l.visionRect.midY)
+            return !usados.contains { Cuadrilatero.contiene($0, c) }
+        }
+        let libres = agrupar(sueltas).filter { r in !conMarco.contains { $0.caja.cruza(r.caja) } }
+        return (conMarco + libres).sorted { $0.caja.x0 < $1.caja.x0 }
+    }
+
+    /// Cada código de barras va a la etiqueta que lo contiene o, si no, a la
+    /// más cercana a menos de un tamaño de etiqueta de distancia.
+    static func asignarCodigos(_ regiones: [Region], codigos: [(codigo: String, caja: Caja)]) -> [Region] {
+        var out = regiones
+        for c in codigos {
+            var mejor: Int? = nil, dist = Double.infinity
+            for (i, r) in out.enumerated() {
+                let d = r.caja.contiene(c.caja.cx, c.caja.cy) ? 0 : hypot(r.caja.cx - c.caja.cx, r.caja.cy - c.caja.cy)
+                let alcance = max(r.caja.ancho, r.caja.alto) * 1.2
+                if d <= alcance && d < dist { dist = d; mejor = i }
+            }
+            if let i = mejor { out[i].codigo = c.codigo }
+        }
+        return out
     }
 
     /// Firma estable de una etiqueta: precio + primera palabra con letras.
@@ -189,8 +220,9 @@ enum EtiquetasVivo {
 }
 
 /// Sigue las etiquetas entre fotogramas: empareja por posición (IoU) y, si la
-/// cámara saltó, por firma; confirma a la segunda vista; olvida las que dejan
-/// de verse; nunca vuelve a entregar una firma ya entregada.
+/// cámara saltó, por precio y cercanía; confirma cuando el mismo precio se
+/// leyó dos veces (aunque el nombre salga distinto entre cuadros); olvida las
+/// que dejan de verse; nunca vuelve a entregar una firma ya entregada.
 final class SeguimientoVivo {
 
     final class Pista {
@@ -199,8 +231,12 @@ final class SeguimientoVivo {
         var confirmada = false
         var ultimaVez: TimeInterval
         var caja: Caja
+        /// La última región leída con el precio ganador.
         var region: Region
         var firma: String
+        /// Cuántas veces se leyó cada precio en esta etiqueta.
+        var votos: [Double: Int] = [:]
+        var codigo: String?
 
         init(id: String, region: Region, ahora: TimeInterval) {
             self.id = id
@@ -208,7 +244,17 @@ final class SeguimientoVivo {
             self.caja = region.caja
             self.firma = EtiquetasVivo.firma(region)
             self.ultimaVez = ahora
+            self.codigo = region.codigo
         }
+
+        /// El precio más leído; en empate, el de la última lectura.
+        var precio: Double {
+            let maximo = votos.values.max() ?? 0
+            if votos[region.precio] == maximo { return region.precio }
+            return votos.filter { $0.value == maximo }.keys.min() ?? region.precio
+        }
+
+        var votosGanador: Int { votos[precio] ?? 0 }
     }
 
     let confirmarTras: Int
@@ -226,17 +272,25 @@ final class SeguimientoVivo {
         var libres = pistas
         var asignadas: [Int: Pista] = [:]
 
+        // 1) Misma posición: basta poco solape si el precio coincide; si el
+        //    precio salió distinto (un reflejo, un dígito), hace falta mucho solape.
         for (i, r) in regiones.enumerated() {
-            var mejor: Pista? = nil, mejorIou = 0.3
-            for p in libres where p.region.precio == r.precio {
+            var mejor: Pista? = nil, mejorValor = 0.0
+            for p in libres {
                 let v = r.caja.iou(p.caja)
-                if v > mejorIou { mejor = p; mejorIou = v }
+                let umbral = p.votos[r.precio] != nil ? 0.3 : 0.55
+                if v > umbral && v > mejorValor { mejor = p; mejorValor = v }
             }
             if let m = mejor { asignadas[i] = m; libres.removeAll { $0 === m } }
         }
+        // 2) La cámara saltó: mismo precio y cerca.
         for (i, r) in regiones.enumerated() where asignadas[i] == nil {
-            let f = EtiquetasVivo.firma(r)
-            if let m = libres.first(where: { $0.firma == f }) { asignadas[i] = m; libres.removeAll { $0 === m } }
+            var mejor: Pista? = nil, dist = 0.3
+            for p in libres where p.votos[r.precio] != nil {
+                let d = hypot(p.caja.cx - r.caja.cx, p.caja.cy - r.caja.cy)
+                if d < dist { mejor = p; dist = d }
+            }
+            if let m = mejor { asignadas[i] = m; libres.removeAll { $0 === m } }
         }
 
         var nuevas: [Pista] = []
@@ -245,16 +299,20 @@ final class SeguimientoVivo {
             if let a = asignadas[i] {
                 p = a
                 p.caja = p.caja.suavizada(hacia: r.caja)
-                p.region = r
-                p.firma = EtiquetasVivo.firma(r)
             } else {
                 seq += 1
                 p = Pista(id: "t\(seq)", region: r, ahora: ahora)
                 pistas.append(p)
             }
+            p.votos[r.precio, default: 0] += 1
+            if r.precio == p.precio {
+                p.region = r
+                p.firma = EtiquetasVivo.firma(r)
+            }
+            if let c = r.codigo { p.codigo = c }
             p.vistas += 1
             p.ultimaVez = ahora
-            if !p.confirmada && p.vistas >= confirmarTras {
+            if !p.confirmada && p.votosGanador >= confirmarTras {
                 p.confirmada = true
                 if !entregadas.contains(p.firma) {
                     entregadas.insert(p.firma)

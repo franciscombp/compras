@@ -32,31 +32,9 @@ enum MarcoEtiqueta {
         e.map { CGPoint(x: $0.x, y: 1 - $0.y) }
     }
 
-    /// ¿El punto (normalizado, origen abajo-izquierda) cae dentro del cuadrilátero convexo?
-    static func contiene(_ e: [CGPoint], _ p: CGPoint) -> Bool {
-        guard e.count == 4 else { return false }
-        var signo: CGFloat = 0
-        for i in 0..<4 {
-            let a = e[i], b = e[(i + 1) % 4]
-            let cruz = (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
-            if abs(cruz) < 1e-9 { continue }
-            let s: CGFloat = cruz > 0 ? 1 : -1
-            if signo == 0 { signo = s } else if s != signo { return false }
-        }
-        return true
-    }
-
-    static func area(_ e: [CGPoint]) -> CGFloat {
-        guard e.count == 4 else { return 0 }
-        var a: CGFloat = 0
-        for i in 0..<4 { let p = e[i], q = e[(i + 1) % 4]; a += p.x * q.y - q.x * p.y }
-        return abs(a) / 2
-    }
-
-    static func caja(_ e: [CGPoint]) -> CGRect {
-        let xs = e.map(\.x), ys = e.map(\.y)
-        return CGRect(x: xs.min() ?? 0, y: ys.min() ?? 0, width: (xs.max() ?? 0) - (xs.min() ?? 0), height: (ys.max() ?? 0) - (ys.min() ?? 0))
-    }
+    static func contiene(_ e: [CGPoint], _ p: CGPoint) -> Bool { Cuadrilatero.contiene(e, p) }
+    static func area(_ e: [CGPoint]) -> CGFloat { Cuadrilatero.area(e) }
+    static func caja(_ e: [CGPoint]) -> CGRect { Cuadrilatero.caja(e) }
 
     /// La etiqueta enderezada, con un pequeño margen alrededor del borde.
     static func enderezar(_ ci: CIImage, esquinas e: [CGPoint], margen: CGFloat = 0.04) -> CIImage? {
@@ -74,13 +52,6 @@ enum MarcoEtiqueta {
         f.setValue(vector(e[2]), forKey: "inputBottomRight")
         f.setValue(vector(e[3]), forKey: "inputBottomLeft")
         return f.outputImage
-    }
-
-    /// ¿El rectángulo `b` está dentro de `a`? (cajas en coordenadas normalizadas)
-    static func dentro(_ b: [CGPoint], de a: [CGPoint], holgura: CGFloat = 0.01) -> Bool {
-        let ca = caja(a), cb = caja(b)
-        return cb.minX >= ca.minX - holgura && cb.minY >= ca.minY - holgura &&
-               cb.maxX <= ca.maxX + holgura && cb.maxY <= ca.maxY + holgura && area(b) < area(a)
     }
 
     /// La etiqueta en una foto: entre los rectángulos que contienen un número

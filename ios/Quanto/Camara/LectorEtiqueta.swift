@@ -36,9 +36,7 @@ enum LectorEtiqueta {
         try handler.perform(marco ? [rectReq, barrasReq, pistaReq] : [barrasReq])
 
         // Código de barras: solo numéricos de 8 a 14 dígitos (EAN/UPC).
-        let codigo = (barrasReq.results ?? [])
-            .compactMap { $0.payloadStringValue }
-            .first { $0.count >= 8 && $0.count <= 14 && $0.allSatisfy(\.isNumber) }
+        let codigo = (barrasReq.results ?? []).compactMap { $0.payloadStringValue }.first(where: esEAN)
 
         let centrosConPrecio: [CGPoint] = (pistaReq.results ?? []).compactMap { obs in
             guard let t = obs.topCandidates(1).first?.string, t.range(of: #"\d[.,]?\s?\d{2}"#, options: .regularExpression) != nil else { return nil }
@@ -59,6 +57,18 @@ enum LectorEtiqueta {
         }
         let r = try reconocer(imagen, rapido: rapido)
         return Lectura(texto: r.texto, lineas: r.lineas, palabras: r.palabras, codigo: codigo, marco: nil)
+    }
+
+    /// Solo numéricos de 8 a 14 dígitos (EAN/UPC).
+    static func esEAN(_ s: String) -> Bool {
+        s.count >= 8 && s.count <= 14 && s.allSatisfy(\.isNumber)
+    }
+
+    /// Código de barras de una imagen (por ejemplo, el recorte de una etiqueta).
+    static func codigo(en imagen: CGImage) -> String? {
+        let req = VNDetectBarcodesRequest()
+        try? VNImageRequestHandler(cgImage: imagen, orientation: .up, options: [:]).perform([req])
+        return (req.results ?? []).compactMap { $0.payloadStringValue }.first(where: esEAN)
     }
 
     /// Texto de una imagen: líneas de arriba hacia abajo y palabras con su caja en píxeles.

@@ -47,7 +47,7 @@ ios/
     │   ├── Migracion.swift  Trae los datos de la versión anterior (web en Capacitor)
     │   ├── Catalogo.swift   Catálogo local (web/data/catalogo.json) y Open Food Facts
     │   └── Formato.swift    Precios, medidas, unidades
-    ├── Camara/              BarridoModelo/View (cámara), EtiquetasVivo, MarcoEtiqueta, LectorEtiqueta
+    ├── Camara/              BarridoModelo/View (cámara), EtiquetasVivo, Cuadrilatero, CalidadCuadro, MarcoEtiqueta, LectorEtiqueta
     ├── Servicios/           AppleIA (Foundation Models), Recordatorios (EventKit)
     ├── Vistas/              Inicio, Comparar (+Comparador), Escáner, Listas, items, Ahorro, Ajustes
     ├── Atajos/              App Intents para Siri y Atajos
@@ -85,16 +85,29 @@ la web (Ajustes → Copia de seguridad) e impórtala en Ajustes de la app.
 
 1. Comparar → *Escanear etiquetas del estante* (o Inicio, o Siri) abre
    `EscanerView` a pantalla completa.
-2. `BarridoModelo` lee cada fotograma con Vision, busca el rectángulo de cada
-   etiqueta y agrupa el texto (`EtiquetasVivo`); a la segunda vista la
-   confirma, la endereza y la relee con precisión.
+2. `BarridoModelo` usa la cámara virtual (macro automático), enfoque de
+   cerca y 1.5–2x de zoom, y lee con Vision solo el recuadro central de cada
+   fotograma: texto, bordes de etiqueta y códigos de barras. El borde ayuda
+   pero no es obligatorio: el texto sin borde se agrupa por cercanía
+   (`EtiquetasVivo.combinar`). Una etiqueta se confirma cuando el mismo precio
+   se leyó dos veces (`SeguimientoVivo`, aunque el nombre salga distinto), y
+   se relee con precisión desde el cuadro más nítido y quieto que se vio de
+   ella (`MejorCuadro`: varianza del Laplaciano + giroscopio). `GuiaBarrido`
+   muestra consejos ("quieto", "acércate", "hay reflejo") y ofrece la
+   linterna con poca luz.
 3. `EscanerSesion` la pasa por el parser de la web (`leerVision`), la agrega
    al comparador y pide a Apple Intelligence que afine nombre, contenido y pack
-   (nunca el precio). Con código de barras, Open Food Facts completa.
+   (nunca el precio). Con código de barras, el catálogo u Open Food Facts dan
+   nombre y contenido primero, y de la etiqueta solo hace falta el precio.
 4. El overlay muestra el precio por 100 g de cada etiqueta y marca la mejor.
    Tocar una confirmada abre su ficha para corregirla.
 5. *Ver comparación* cierra la cámara y muestra el ranking en Comparar, con la
    explicación ✦ de Apple Intelligence y el botón para agregar a la lista.
+
+La lógica pura de la cámara (`EtiquetasVivo`, `Cuadrilatero`,
+`CalidadCuadro`) tiene pruebas en `ios/Pruebas/main.swift`:
+`npm run test:swift` (usa `swiftc` o, si no está, Docker con la imagen
+oficial de Swift).
 
 También se puede leer una etiqueta desde una foto de la galería (Comparar →
 *Leer una etiqueta de una foto*).

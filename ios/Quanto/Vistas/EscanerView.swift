@@ -34,7 +34,10 @@ final class EscanerSesion {
             enviarChips()
             return
         }
+        // El código de barras del video manda sobre el impreso que leyó el OCR.
+        let codigo = c.codigo ?? l.codigo
         var f = Fila.desde(l)
+        f.codigo = codigo
         f.firma = firma
         f.idsBarrido = [c.id]
         f.miniatura = c.miniatura
@@ -42,7 +45,7 @@ final class EscanerSesion {
         comparador.incorporar(f)
         enviarChips()
         let id = f.id
-        Task { await comparador.afinar(id, texto: c.texto, codigo: l.codigo, datos: datos) { [weak self] in self?.enviarChips() } }
+        Task { await comparador.afinar(id, texto: c.texto, codigo: codigo, datos: datos) { [weak self] in self?.enviarChips() } }
     }
 
     /// Chip de cada etiqueta en el overlay: precio por 100 g y el ganador.
